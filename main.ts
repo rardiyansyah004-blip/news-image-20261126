@@ -1,39 +1,49 @@
+// Entry runner: copies the pre-rendered entry.png into the make.fun output dir.
+// Stdlib only; deterministic (byte-for-byte copy, no timestamps).
 import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 
-// News-image entry for Thursday 26 November 2026.
-// Deterministic: copies the pre-rendered entry.png to the output dir,
-// verifying size and PNG dimensions first. Stdlib only, Node 22.
 const here = dirname(fileURLToPath(import.meta.url));
-const source = join(here, "entry.png");
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const dest = join(outDir, "entry.png");
+const sourcePath = join(here, "entry.png");
 
-const MAX_BYTES = 1048576;
+const outDir = process.env.MAKEFUN_OUTPUT_DIR;
+if (!outDir) {
+  console.error("MAKEFUN_OUTPUT_DIR is not set");
+  process.exit(1);
+}
 
-const bytes = readFileSync(source);
-if (bytes.length > MAX_BYTES) {
-  throw new Error(`entry.png is ${bytes.length} bytes, over the 1 MiB limit`);
+const png = readFileSync(sourcePath);
+if (png.length > 1024 * 1024) {
+  console.error(`entry.png is ${png.length} bytes, over the 1 MiB limit`);
+  process.exit(1);
 }
-if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) {
-  throw new Error("entry.png is not a PNG file");
+
+// PNG header: 8-byte signature, then the IHDR chunk; width/height are the
+// first two big-endian uint32s of the IHDR data, at offsets 16 and 20.
+if (
+  png.length < 24 ||
+  png.subarray(12, 16).toString("latin1") !== "IHDR"
+) {
+  console.error("entry.png is not a valid PNG (missing IHDR chunk)");
+  process.exit(1);
 }
-// PNG IHDR: width and height are big-endian uint32 at offsets 16 and 20.
-const width = bytes.readUInt32BE(16);
-const height = bytes.readUInt32BE(20);
-if (width > 1024 || height > 1024) {
-  throw new Error(`entry.png is ${width}x${height}, over the 1024x1024 limit`);
-}
+const width = png.readUInt32BE(16);
+const height = png.readUInt32BE(20);
 if (width !== 1024 || height !== 1024) {
-  throw new Error(`entry.png is ${width}x${height}, expected 1024x1024`);
+  console.error(`entry.png is ${width}x${height}, expected 1024x1024`);
+  process.exit(1);
 }
+
+const sha256 = createHash("sha256").update(png).digest("hex");
 
 mkdirSync(outDir, { recursive: true });
-copyFileSync(source, dest);
+const destPath = join(outDir, "entry.png");
+copyFileSync(sourcePath, destPath);
+if (statSync(destPath).size !== png.length) {
+  console.error("copied file size does not match entry.png");
+  process.exit(1);
+}
 
-const written = readFileSync(dest);
-const sha = createHash("sha256").update(written).digest("hex");
-console.log(`wrote ${dest} (${written.length} bytes, sha256 ${sha})`);
-console.log(`source size ${statSync(source).size} bytes`);
+console.log(`entry.png: ${png.length} bytes, sha256 ${sha256}`);
